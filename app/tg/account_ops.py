@@ -206,6 +206,42 @@ async def import_session(session: AsyncSession, phone: str, session_str: str) ->
     return await save_logged_in_account(session, phone, session_str, me)
 
 
+async def get_authorizations(client: TelegramClient) -> list[types.Authorization]:
+    result = await client(functions.account.GetAuthorizationsRequest())
+    return list(result.authorizations)
+
+
+async def terminate_authorization(
+    client: TelegramClient,
+    authorization_hash: int,
+) -> types.Authorization:
+    authorizations = await get_authorizations(client)
+    authorization = next(
+        (item for item in authorizations if item.hash == authorization_hash),
+        None,
+    )
+    if authorization is None:
+        raise ValueError("登录设备不存在或已经退出")
+    if authorization.current:
+        raise ValueError("不能终止当前项目 Session")
+    reset = await client(
+        functions.account.ResetAuthorizationRequest(hash=authorization_hash)
+    )
+    if not reset:
+        raise ValueError("Telegram 未确认终止该登录设备")
+    return authorization
+
+
+async def terminate_other_authorizations(client: TelegramClient) -> int:
+    authorizations = await get_authorizations(client)
+    other_count = sum(not bool(item.current) for item in authorizations)
+    if other_count:
+        reset = await client(functions.auth.ResetAuthorizationsRequest())
+        if not reset:
+            raise ValueError("Telegram 未确认终止其他登录设备")
+    return other_count
+
+
 async def sync_me(session: AsyncSession, account: TgAccount, client: TelegramClient) -> TgAccount:
     me = await client.get_me()
     account.user_id = me.id

@@ -119,6 +119,22 @@ def confirm_panel(action: str) -> InlineKeyboardMarkup:
     )
 
 
+def response_mode_panel(scope: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="关（仅发送）", callback_data=f"msgresponse:{scope}:0"
+                ),
+                InlineKeyboardButton(
+                    text="开（自动答题）", callback_data=f"msgresponse:{scope}:1"
+                ),
+            ],
+            [InlineKeyboardButton(text="取消", callback_data="flow:cancel")],
+        ]
+    )
+
+
 def schedules_panel(
     rules: list[ScheduledMessage],
     account_id: int | None,
@@ -230,14 +246,20 @@ def master_rule_detail_panel(rule: ScheduledMessageRule) -> InlineKeyboardMarkup
             [
                 InlineKeyboardButton(
                     text="修改应用账号", callback_data=f"msgmaster:accounts:{rule.id}"
-                )
+                ),
+                InlineKeyboardButton(
+                    text=f"读取回复：{'开' if rule.read_response else '关'}",
+                    callback_data=f"msgmaster:response:{rule.id}",
+                ),
             ],
             [
                 InlineKeyboardButton(
                     text="执行历史", callback_data=f"msghistory:master:{rule.id}"
-                )
+                ),
+                InlineKeyboardButton(
+                    text="返回规则列表", callback_data="msgsched:list:all"
+                ),
             ],
-            [InlineKeyboardButton(text="返回规则列表", callback_data="msgsched:list:all")],
         ]
     )
 
@@ -259,6 +281,12 @@ def rule_detail_panel(rule: ScheduledMessage) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(text="修改时间", callback_data=f"msgrule:time:{rule.id}"),
                 InlineKeyboardButton(text="修改随机范围", callback_data=f"msgrule:offset:{rule.id}"),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=f"读取回复：{'开' if rule.read_response else '关'}",
+                    callback_data=f"msgrule:response:{rule.id}",
+                )
             ],
             [InlineKeyboardButton(text="执行历史", callback_data=f"msghistory:rule:{rule.id}")],
             [InlineKeyboardButton(text="返回规则列表", callback_data=f"msgsched:list:{rule.account_id}")],

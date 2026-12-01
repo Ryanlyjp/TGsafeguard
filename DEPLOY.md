@@ -204,7 +204,7 @@ sudo -u tg-account-bot .venv/bin/python -m app.main
 
 看到 Bot 开始 polling 且无数据库迁移错误后，用 `Ctrl+C` 停止，再配置 systemd。
 
-当前版本的自动发送功能要求数据库迁移到 `0012_scheduled_daily_reports`。服务启动后会在进程内启动调度任务；无需额外安装 cron 或 systemd timer。Bot-only 部署可以保持 `MINI_APP_ENABLED=false` 且不配置公网域名，聊天内仍可完成多账号手动发送、规则创建和规则管理。主规则保存批量模板，每个应用账号保存独立执行副本；账号副本可以单独修改，但后续主规则修改会覆盖所有仍应用该规则的账号副本。`0012` 持久化每个主规则按新加坡日期计算的执行汇总，用于在所有当日账号结束后只发送一次汇总通知，并在重启后避免重复通知。
+当前版本的自动发送功能要求数据库迁移到 `0013_message_response`。服务启动后会在进程内启动调度任务；无需额外安装 cron 或 systemd timer。Bot-only 部署可以保持 `MINI_APP_ENABLED=false` 且不配置公网域名，聊天内仍可完成多账号手动发送、规则创建和规则管理。主规则保存批量模板，每个应用账号保存独立执行副本；账号副本可以单独修改，但后续主规则修改会覆盖所有仍应用该规则的账号副本。`0012` 持久化每个主规则按新加坡日期计算的执行汇总；`0013` 为主规则和账号副本增加默认关闭的“读取回复”开关，已有规则升级后继续使用原来的仅发送行为。
 
 ## 7. 配置 systemd
 
@@ -404,7 +404,7 @@ sudo -u tg-account-bot .venv/bin/alembic current
 sudo journalctl -u tg-account-bot -n 100 --no-pager
 ```
 
-迁移版本应为 `0012_scheduled_daily_reports (head)`，日志中不应出现 `Scheduled message processing failed`。自动发送使用新加坡时区，错过的当日执行会记录为 `skipped`，不会在服务恢复后补发；同一主规则当天全部账号结束后只发送一条成功、失败和跳过汇总。
+迁移版本应为 `0013_message_response (head)`，日志中不应出现 `Scheduled message processing failed`。自动发送使用新加坡时区，错过的当日执行会记录为 `skipped`，不会在服务恢复后补发；同一主规则当天全部账号结束后只发送一条成功、失败和跳过汇总。开启“读取回复”的任务只支持包含“请计算”的整数加减法题，并以回复中的 `✅ 签到成功` 作为成功判据；关闭时保持原来的仅发送行为。
 
 ## 13. 常见故障
 

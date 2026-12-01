@@ -35,6 +35,7 @@ SINGAPORE_TZ = ZoneInfo("Asia/Singapore")
 SCHEDULE_INTERVAL_SECONDS = 15
 SCHEDULE_GRACE_SECONDS = 90
 MAX_SCHEDULES_PER_ACCOUNT = 50
+MESSAGE_RESPONSE_CONCURRENCY = 10
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,7 @@ async def run_message_job(
     schedule_id: int | None = None,
     master_rule_id: int | None = None,
     scheduled_for: datetime | None = None,
+    read_response: bool = False,
 ) -> MessageJobResult:
     async with sessionmaker() as session:
         accounts = await active_account_ids(session, account_ids)
@@ -150,6 +152,7 @@ async def run_message_job(
             "accounts": accounts,
             "text": text,
             "source": job_type,
+            "read_response": read_response,
         }
         if schedule_id is not None:
             params["schedule_id"] = schedule_id
@@ -169,13 +172,64 @@ async def run_message_job(
             job_type,
             "target",
             target,
-            {"accounts": accounts, "schedule_id": schedule_id},
+            {
+                "accounts": accounts,
+                "schedule_id": schedule_id,
+                "read_response": read_response,
+            },
         )
         await session.commit()
         job_id = job.id
 
     gate = RateGate(rate)
     succeeded = failed = 0
+    if read_response:
+        semaphore = asyncio.Semaphore(MESSAGE_RESPONSE_CONCURRENCY)
+
+        async def execute(account_id: int) -> bool:
+            async with semaphore:
+                try:
+                    result = await batch_ops.send_message_with_arithmetic_reply(
+                        client_pool,
+                        account_id,
+                        target,
+                        text,
+                    )
+                    status, error = "ok", None
+                except Exception as exc:  # noqa: BLE001 - isolate account failures
+                    result, status = None, "failed"
+                    error = str(exc)[:2000] or type(exc).__name__
+            async with sessionmaker() as session:
+                job = await session.get(Job, job_id)
+                if job is None:
+                    raise RuntimeError("发送任务不存在")
+                await add_job_item(
+                    session,
+                    job,
+                    account_id,
+                    target,
+                    status,
+                    result=result,
+                    error=error,
+                )
+                await session.commit()
+            return status == "ok"
+
+        tasks = []
+        for account_id in accounts:
+            await gate.wait()
+            tasks.append(asyncio.create_task(execute(account_id)))
+        outcomes = await asyncio.gather(*tasks)
+        succeeded = sum(outcomes)
+        failed = len(outcomes) - succeeded
+        async with sessionmaker() as session:
+            job = await session.get(Job, job_id)
+            if job is None:
+                raise RuntimeError("发送任务不存在")
+            await finish_job(session, job, "finished_with_errors" if failed else "finished")
+            await session.commit()
+        return MessageJobResult(job_id=job_id, succeeded=succeeded, failed=failed)
+
     async with sessionmaker() as session:
         job = await session.get(Job, job_id)
         if job is None:
@@ -204,6 +258,7 @@ async def create_schedules(
     minute: int,
     random_offset_minutes: int,
     *,
+    read_response: bool = False,
     now: datetime | None = None,
 ) -> list[ScheduledMessage]:
     accounts = await active_account_ids(session, account_ids)
@@ -230,6 +285,7 @@ async def create_schedules(
         random_offset_minutes=random_offset_minutes,
         timezone="Asia/Singapore",
         enabled=True,
+        read_response=read_response,
     )
     session.add(master_rule)
     await session.flush()
@@ -244,6 +300,7 @@ async def create_schedules(
             random_offset_minutes=random_offset_minutes,
             timezone="Asia/Singapore",
             enabled=True,
+            read_response=read_response,
             next_run_at=choose_run_at(run_date, base_minute, random_offset_minutes),
         )
         session.add(rule)
@@ -287,6 +344,7 @@ async def update_rule_template(
         assignment.random_offset_minutes = random_offset_minutes
         assignment.timezone = master_rule.timezone
         assignment.enabled = master_rule.enabled
+        assignment.read_response = master_rule.read_response
         assignment.next_run_at = choose_run_at(
             run_date,
             base_minute,
@@ -321,6 +379,26 @@ async def set_rule_template_enabled(
                 master_rule.base_minute,
                 master_rule.random_offset_minutes,
             )
+    return assignments
+
+
+async def set_rule_template_read_response(
+    master_rule: ScheduledMessageRule,
+    read_response: bool,
+    session: AsyncSession,
+) -> list[ScheduledMessage]:
+    master_rule.read_response = read_response
+    assignments = list(
+        (
+            await session.scalars(
+                select(ScheduledMessage)
+                .where(ScheduledMessage.rule_id == master_rule.id)
+                .order_by(ScheduledMessage.account_id)
+            )
+        ).all()
+    )
+    for assignment in assignments:
+        assignment.read_response = read_response
     return assignments
 
 
@@ -382,6 +460,7 @@ async def apply_rule_accounts(
             random_offset_minutes=master_rule.random_offset_minutes,
             timezone=master_rule.timezone,
             enabled=master_rule.enabled,
+            read_response=master_rule.read_response,
             next_run_at=choose_run_at(
                 run_date,
                 master_rule.base_minute,
@@ -425,6 +504,8 @@ class ScheduledMessageService:
         self.sessionmaker = sessionmaker
         self.client_pool = client_pool
         self._task: asyncio.Task[None] | None = None
+        self._response_tasks: set[asyncio.Task[None]] = set()
+        self._response_semaphore = asyncio.Semaphore(MESSAGE_RESPONSE_CONCURRENCY)
 
     @property
     def running(self) -> bool:
@@ -443,6 +524,11 @@ class ScheduledMessageService:
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        response_tasks = list(self._response_tasks)
+        for response_task in response_tasks:
+            response_task.cancel()
+        if response_tasks:
+            await asyncio.gather(*response_tasks, return_exceptions=True)
 
     async def _loop(self) -> None:
         while True:
@@ -464,45 +550,118 @@ class ScheduledMessageService:
                 target,
                 text,
                 scheduled_for,
+                read_response,
                 missed,
             ) = claim
             if missed:
                 continue
-            try:
-                result = await run_message_job(
-                    self.sessionmaker,
-                    self.client_pool,
-                    [account_id],
-                    target,
-                    text,
-                    job_type="scheduled_send",
-                    schedule_id=schedule_id,
-                    master_rule_id=master_rule_id,
-                    scheduled_for=scheduled_for,
+            if read_response:
+                task = asyncio.create_task(
+                    self._execute_response_claim(
+                        schedule_id,
+                        master_rule_id,
+                        account_id,
+                        target,
+                        text,
+                        scheduled_for,
+                        read_response,
+                    ),
+                    name=f"scheduled-message-response-{schedule_id}",
                 )
-                await self._complete_daily_run(
-                    master_rule_id,
-                    scheduled_for.astimezone(SINGAPORE_TZ).date(),
-                    "failed" if result.failed else "succeeded",
-                )
-            except Exception as exc:
-                logger.exception("Scheduled message %s failed", schedule_id)
-                await self._record_setup_failure(
+                self._response_tasks.add(task)
+                task.add_done_callback(self._response_task_done)
+            else:
+                await self._execute_claim(
                     schedule_id,
                     master_rule_id,
                     account_id,
                     target,
                     text,
                     scheduled_for,
-                    exc,
+                    read_response,
                 )
         await self._notify_completed_daily_runs()
         return processed
 
+    async def _execute_response_claim(
+        self,
+        schedule_id: int,
+        master_rule_id: int,
+        account_id: int,
+        target: str,
+        text: str,
+        scheduled_for: datetime,
+        read_response: bool,
+    ) -> None:
+        async with self._response_semaphore:
+            await self._execute_claim(
+                schedule_id,
+                master_rule_id,
+                account_id,
+                target,
+                text,
+                scheduled_for,
+                read_response,
+            )
+
+    def _response_task_done(self, task: asyncio.Task[None]) -> None:
+        self._response_tasks.discard(task)
+        if task.cancelled():
+            return
+        exception = task.exception()
+        if exception is not None:
+            logger.error(
+                "Unhandled scheduled response task failure",
+                exc_info=(type(exception), exception, exception.__traceback__),
+            )
+
+    async def _execute_claim(
+        self,
+        schedule_id: int,
+        master_rule_id: int,
+        account_id: int,
+        target: str,
+        text: str,
+        scheduled_for: datetime,
+        read_response: bool,
+    ) -> None:
+        try:
+            result = await run_message_job(
+                self.sessionmaker,
+                self.client_pool,
+                [account_id],
+                target,
+                text,
+                job_type="scheduled_send",
+                schedule_id=schedule_id,
+                master_rule_id=master_rule_id,
+                scheduled_for=scheduled_for,
+                read_response=read_response,
+            )
+            await self._complete_daily_run(
+                master_rule_id,
+                scheduled_for.astimezone(SINGAPORE_TZ).date(),
+                "failed" if result.failed else "succeeded",
+            )
+        except Exception as exc:
+            logger.exception("Scheduled message %s failed", schedule_id)
+            await self._record_setup_failure(
+                schedule_id,
+                master_rule_id,
+                account_id,
+                target,
+                text,
+                scheduled_for,
+                read_response,
+                exc,
+            )
+        if read_response:
+            await self._notify_completed_daily_runs()
+
     async def _claim_due(
         self,
         now: datetime,
-    ) -> tuple[int, int, int, str, str, datetime, bool] | None:
+    ) -> tuple[int, int, int, str, str, datetime, bool, bool] | None:
         async with self.sessionmaker() as session:
             rule = await session.scalar(
                 select(ScheduledMessage)
@@ -557,6 +716,7 @@ class ScheduledMessageService:
                         "schedule_id": rule.id,
                         "master_rule_id": rule.rule_id,
                         "scheduled_for": scheduled_for.isoformat(),
+                        "read_response": rule.read_response,
                     },
                 )
                 await add_job_item(
@@ -578,6 +738,7 @@ class ScheduledMessageService:
                 rule.target_ref,
                 rule.message_text,
                 scheduled_for,
+                rule.read_response,
                 missed,
             )
 
@@ -622,6 +783,7 @@ class ScheduledMessageService:
         target: str,
         text: str,
         scheduled_for: datetime,
+        read_response: bool,
         error: Exception,
     ) -> None:
         error_text = str(error)[:2000] or type(error).__name__
@@ -637,6 +799,7 @@ class ScheduledMessageService:
                     "schedule_id": schedule_id,
                     "master_rule_id": master_rule_id,
                     "scheduled_for": scheduled_for.isoformat(),
+                    "read_response": read_response,
                 },
             )
             await add_job_item(

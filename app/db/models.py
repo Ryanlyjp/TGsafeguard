@@ -196,6 +196,7 @@ class ScheduledMessageRule(Base):
     random_offset_minutes: Mapped[int] = mapped_column(Integer, default=0)
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Singapore")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    read_response: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -288,6 +289,7 @@ class ScheduledMessage(Base):
     random_offset_minutes: Mapped[int] = mapped_column(Integer, default=0)
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Singapore")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    read_response: Mapped[bool] = mapped_column(Boolean, default=False)
     next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

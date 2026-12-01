@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import select
 from telethon import helpers, types
 from telethon.errors import (
@@ -20,6 +22,12 @@ from telethon.tl.functions.messages import (
 from app.db.models import TgAccount
 from app.services.targets import canonicalize_target_ref, telegram_invite_hash
 from app.tg.client_pool import ClientPool
+
+CHALLENGE_TIMEOUT_SECONDS = 170
+CHALLENGE_SUCCESS_MARKER = "✅ 签到成功"
+ARITHMETIC_CHALLENGE_PATTERN = re.compile(
+    r"(?<!\d)(-?\d{1,9})\s*([+\-＋－−])\s*(-?\d{1,9})\s*[=＝]\s*[?？]"
+)
 
 
 def normalize_target(target: str) -> str | int:
@@ -54,6 +62,55 @@ async def send_message(pool: ClientPool, account_id: int, target: str, text: str
     entity = await resolve_target_entity(pool, account_id, target)
     msg = await client.send_message(entity, text)
     return {"message_id": msg.id}
+
+
+def solve_arithmetic_challenge(text: str) -> int:
+    if "请计算" not in text:
+        raise ValueError("目标 Bot 回复不是受支持的计算题")
+    match = ARITHMETIC_CHALLENGE_PATTERN.search(text)
+    if match is None:
+        raise ValueError("无法识别目标 Bot 的加减法题目")
+    left, operator, right = match.groups()
+    first, second = int(left), int(right)
+    return first + second if operator in {"+", "＋"} else first - second
+
+
+async def send_message_with_arithmetic_reply(
+    pool: ClientPool,
+    account_id: int,
+    target: str,
+    text: str,
+) -> dict[str, int | str]:
+    client, entity = await get_peer(pool, account_id, target)
+    lock = pool.message_conversation_lock(account_id, target)
+    try:
+        async with lock:
+            async with client.conversation(
+                entity,
+                timeout=CHALLENGE_TIMEOUT_SECONDS,
+                total_timeout=CHALLENGE_TIMEOUT_SECONDS,
+                exclusive=True,
+            ) as conversation:
+                command = await conversation.send_message(text)
+                challenge = await conversation.get_response(command)
+                challenge_text = challenge.raw_text or ""
+                answer = solve_arithmetic_challenge(challenge_text)
+                answer_message = await conversation.send_message(str(answer))
+                confirmation = await conversation.get_response(answer_message)
+    except TimeoutError as exc:
+        raise ValueError("等待目标 Bot 计算题或签到结果超时") from exc
+
+    confirmation_text = confirmation.raw_text or ""
+    if CHALLENGE_SUCCESS_MARKER not in confirmation_text:
+        raise ValueError("答案已发送，但未收到签到成功确认")
+    return {
+        "message_id": int(command.id),
+        "challenge_message_id": int(challenge.id),
+        "answer": str(answer),
+        "answer_message_id": int(answer_message.id),
+        "confirmation_message_id": int(confirmation.id),
+        "confirmation": confirmation_text[:200],
+    }
 
 
 async def subscribe(pool: ClientPool, account_id: int, target: str) -> dict[str, str | int]:

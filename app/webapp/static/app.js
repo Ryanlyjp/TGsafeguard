@@ -1019,12 +1019,14 @@ function reuseMessageHistory(job) {
     accountPicker("scheduleAccountPicker", state.selectedScheduleAccounts);
     qs("#scheduleTarget").value = params.target || "";
     qs("#scheduleText").value = text;
+    qs("#scheduleReadResponse").checked = Boolean(params.read_response);
     switchActionPane("schedule");
   } else {
     state.selectedMessageAccounts = new Set(accountIds);
     accountPicker("messageAccountPicker", state.selectedMessageAccounts);
     qs("#messageTarget").value = params.target || "";
     qs("#messageText").value = text;
+    qs("#messageReadResponse").checked = Boolean(params.read_response);
     switchActionPane("message");
   }
 }
@@ -1041,7 +1043,7 @@ function renderMessageHistory(jobs, containerId, scheduledOnly = false) {
     const failed = Number(job.items?.failed || 0);
     const skipped = Number(job.items?.skipped || 0);
     const reusable = Array.isArray(params.accounts) && params.accounts.length && params.target && text;
-    row.innerHTML = `<div class="row-main"><div><div class="row-title">${job.type === "scheduled_send" ? "自动发送" : "手动发送"} · ${escapeHtml(params.target || "—")}</div><div class="row-meta">${escapeHtml(formatTime(job.started_at))} · 成功 ${ok} / 失败 ${failed} / 跳过 ${skipped} · ${escapeHtml(text)}</div></div><span class="status ${statusClass(job.status)}">${escapeHtml(statusLabel(job.status))}</span></div>${reusable ? '<div class="button-row schedule-row-actions"><button class="link-button" type="button" data-history-reuse>复用</button></div>' : ""}`;
+    row.innerHTML = `<div class="row-main"><div><div class="row-title">${job.type === "scheduled_send" ? "自动发送" : "手动发送"} · ${escapeHtml(params.target || "—")}</div><div class="row-meta">${escapeHtml(formatTime(job.started_at))} · 成功 ${ok} / 失败 ${failed} / 跳过 ${skipped} · 读取回复${params.read_response ? "开" : "关"} · ${escapeHtml(text)}</div></div><span class="status ${statusClass(job.status)}">${escapeHtml(statusLabel(job.status))}</span></div>${reusable ? '<div class="button-row schedule-row-actions"><button class="link-button" type="button" data-history-reuse>复用</button></div>' : ""}`;
     qs("[data-history-reuse]", row)?.addEventListener("click", () => reuseMessageHistory(job));
     return row;
   }));
@@ -1054,7 +1056,7 @@ function renderSchedules(schedules) {
     const row = document.createElement("article");
     row.className = "account-row";
     const nextRun = formatSingaporeTime(rule.next_run_at);
-    row.innerHTML = `<div class="row-main"><div><div class="row-title">#${Number(rule.account_id)} → ${escapeHtml(rule.target)}</div><div class="row-meta">${escapeHtml(rule.base_time)} ±${Number(rule.random_offset_minutes)} 分钟 · 下次 ${escapeHtml(nextRun)} · ${escapeHtml(rule.text)}</div></div><span class="status ${rule.enabled ? "normal" : "unknown"}">${rule.enabled ? "已启用" : "已停用"}</span></div><div class="button-row schedule-row-actions"><button class="link-button" type="button" data-schedule-action="reuse">复用</button><button class="link-button" type="button" data-schedule-action="edit">修改</button><button class="link-button" type="button" data-schedule-action="toggle">${rule.enabled ? "停用" : "启用"}</button><button class="link-button danger-text" type="button" data-schedule-action="delete">删除</button></div>`;
+    row.innerHTML = `<div class="row-main"><div><div class="row-title">#${Number(rule.account_id)} → ${escapeHtml(rule.target)}</div><div class="row-meta">${escapeHtml(rule.base_time)} ±${Number(rule.random_offset_minutes)} 分钟 · 读取回复${rule.read_response ? "开" : "关"} · 下次 ${escapeHtml(nextRun)} · ${escapeHtml(rule.text)}</div></div><span class="status ${rule.enabled ? "normal" : "unknown"}">${rule.enabled ? "已启用" : "已停用"}</span></div><div class="button-row schedule-row-actions"><button class="link-button" type="button" data-schedule-action="reuse">复用</button><button class="link-button" type="button" data-schedule-action="edit">修改</button><button class="link-button" type="button" data-schedule-action="toggle">${rule.enabled ? "停用" : "启用"}</button><button class="link-button danger-text" type="button" data-schedule-action="delete">删除</button></div>`;
     qs('[data-schedule-action="reuse"]', row).addEventListener("click", () => reuseSchedule(rule));
     qs('[data-schedule-action="edit"]', row).addEventListener("click", () => editSchedule(rule));
     qs('[data-schedule-action="toggle"]', row).addEventListener("click", () => changeSchedule("toggle", rule));
@@ -1096,6 +1098,7 @@ async function sendMessageNow() {
     account_ids: [...state.selectedMessageAccounts],
     target: qs("#messageTarget").value,
     text: qs("#messageText").value,
+    read_response: qs("#messageReadResponse").checked,
   };
   if (!payload.account_ids.length) return showNotice("请至少勾选一个账号", "error");
   setBusy(button, true, "正在发送…");
@@ -1122,6 +1125,7 @@ async function saveSchedule() {
     account_ids: [...state.selectedScheduleAccounts],
     target: qs("#scheduleTarget").value,
     text: qs("#scheduleText").value,
+    read_response: qs("#scheduleReadResponse").checked,
     base_time: qs("#scheduleTime").value,
     random_offset_minutes: selectedScheduleOffset(),
   };
@@ -1141,6 +1145,7 @@ function editSchedule(rule) {
   qs("#scheduleId").value = rule.id;
   qs("#scheduleTarget").value = rule.target;
   qs("#scheduleText").value = rule.text;
+  qs("#scheduleReadResponse").checked = Boolean(rule.read_response);
   qs("#scheduleTime").value = rule.base_time;
   const preset = [0, 15, 30, 60, 120].includes(Number(rule.random_offset_minutes));
   qs("#scheduleOffset").value = preset ? String(rule.random_offset_minutes) : "custom";
@@ -1159,6 +1164,7 @@ function reuseSchedule(rule) {
   cancelScheduleEdit();
   qs("#scheduleTarget").value = rule.target;
   qs("#scheduleText").value = rule.text;
+  qs("#scheduleReadResponse").checked = Boolean(rule.read_response);
   qs("#scheduleTime").value = rule.base_time;
   const preset = [0, 15, 30, 60, 120].includes(Number(rule.random_offset_minutes));
   qs("#scheduleOffset").value = preset ? String(rule.random_offset_minutes) : "custom";

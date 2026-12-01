@@ -19,6 +19,9 @@ def test_initial_migration_matches_incremental_history() -> None:
     twelfth = Path("alembic/versions/0012_scheduled_daily_reports.py").read_text(
         encoding="utf-8"
     )
+    thirteenth = Path("alembic/versions/0013_message_response.py").read_text(
+        encoding="utf-8"
+    )
     assert 'sa.Column("text", sa.Text()' not in initial
     assert "uq_service_account_message" in initial
     assert 'op.add_column("service_messages"' in second
@@ -48,3 +51,6 @@ def test_initial_migration_matches_incremental_history() -> None:
     assert '"scheduled_message_daily_runs"' in twelfth
     assert "uq_scheduled_message_daily_run_rule_date" in twelfth
     assert "completed_count = succeeded_count + failed_count + skipped_count" in twelfth
+    assert 'down_revision = "0012_scheduled_daily_reports"' in thirteenth
+    assert thirteenth.count('sa.Column("read_response"') == 2
+    assert "server_default=sa.false()" in thirteenth

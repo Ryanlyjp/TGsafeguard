@@ -39,6 +39,7 @@ class ClientPool:
         self._protection_tasks: set[asyncio.Task[None]] = set()
         self._deleting_account_ids: set[int] = set()
         self._service_message_locks: dict[int, asyncio.Lock] = {}
+        self._message_conversation_locks: dict[tuple[int, str], asyncio.Lock] = {}
         self._login_email_health_lock = asyncio.Lock()
         self.login_email_health_checked_at: datetime | None = None
         self.login_email_health_error: str | None = None
@@ -221,6 +222,8 @@ class ClientPool:
                 await asyncio.gather(*correlated_tasks, return_exceptions=True)
             await self.login_email_protector.cancel_account_tasks(account_id, event_ids)
             self._service_message_locks.pop(account_id, None)
+            for key in [key for key in self._message_conversation_locks if key[0] == account_id]:
+                self._message_conversation_locks.pop(key, None)
             await self.drop(account_id)
         except Exception:
             await self.end_account_deletion(account_id)
@@ -229,6 +232,10 @@ class ClientPool:
     async def end_account_deletion(self, account_id: int) -> None:
         async with self._lock:
             self._deleting_account_ids.discard(account_id)
+
+    def message_conversation_lock(self, account_id: int, target: str) -> asyncio.Lock:
+        key = (account_id, target.strip().lower())
+        return self._message_conversation_locks.setdefault(key, asyncio.Lock())
 
     async def retry_login_email_protection(self, event_id: int, domain: str) -> None:
         async with self.sessionmaker() as session:

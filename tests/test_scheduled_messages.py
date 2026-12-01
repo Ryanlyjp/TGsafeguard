@@ -18,6 +18,7 @@ from app.services.scheduled_messages import (
     ScheduledMessageService,
     apply_rule_accounts,
     choose_run_at,
+    set_rule_template_read_response,
     update_rule_template,
     update_schedule,
     validate_bot_target,
@@ -173,6 +174,7 @@ def test_master_rule_update_overwrites_account_overrides(
         random_offset_minutes=15,
         timezone="Asia/Singapore",
         enabled=False,
+        read_response=True,
     )
     assignments = [
         SimpleNamespace(
@@ -183,6 +185,7 @@ def test_master_rule_update_overwrites_account_overrides(
             random_offset_minutes=120,
             timezone="Asia/Singapore",
             enabled=True,
+            read_response=False,
             next_run_at=None,
         ),
         SimpleNamespace(
@@ -193,6 +196,7 @@ def test_master_rule_update_overwrites_account_overrides(
             random_offset_minutes=0,
             timezone="Asia/Singapore",
             enabled=True,
+            read_response=False,
             next_run_at=None,
         ),
     ]
@@ -227,6 +231,7 @@ def test_master_rule_update_overwrites_account_overrides(
         assert assignment.base_minute == 720
         assert assignment.random_offset_minutes == 60
         assert assignment.enabled is False
+        assert assignment.read_response is True
         assert assignment.next_run_at == run_at
 
 
@@ -241,6 +246,7 @@ def test_master_rule_accounts_can_be_added_and_removed(
         random_offset_minutes=60,
         timezone="Asia/Singapore",
         enabled=True,
+        read_response=True,
     )
     removed = SimpleNamespace(account_id=1)
     retained = SimpleNamespace(account_id=2)
@@ -269,8 +275,65 @@ def test_master_rule_accounts_can_be_added_and_removed(
     assert added.rule_id == 4
     assert added.account_id == 3
     assert added.message_text == "/master"
+    assert added.read_response is True
     assert added.next_run_at == run_at
     assert [assignment.account_id for assignment in result] == [2, 3]
+
+
+def test_master_response_switch_overwrites_all_account_assignments() -> None:
+    master = SimpleNamespace(id=4, read_response=False)
+    assignments = [
+        SimpleNamespace(read_response=False),
+        SimpleNamespace(read_response=True),
+    ]
+    session = SimpleNamespace(
+        scalars=AsyncMock(
+            return_value=SimpleNamespace(all=lambda: assignments)
+        )
+    )
+
+    result = asyncio.run(
+        set_rule_template_read_response(master, True, session)
+    )
+
+    assert master.read_response is True
+    assert result == assignments
+    assert all(assignment.read_response is True for assignment in assignments)
+
+
+def test_response_enabled_schedule_runs_in_background(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def send(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return SimpleNamespace(failed=0)
+
+    monkeypatch.setattr(scheduled_messages, "run_message_job", send)
+
+    async def scenario() -> None:
+        service = ScheduledMessageService(SimpleNamespace(), SimpleNamespace())
+        scheduled_for = datetime(2026, 11, 2, tzinfo=UTC)
+        service._claim_due = AsyncMock(
+            side_effect=[
+                (7, 4, 3, "@examplebot", "/checkin", scheduled_for, True, False),
+                None,
+            ]
+        )
+        service._complete_daily_run = AsyncMock()
+        service._notify_completed_daily_runs = AsyncMock()
+
+        assert await service.process_due(scheduled_for) == 1
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert len(service._response_tasks) == 1
+        release.set()
+        await asyncio.gather(*list(service._response_tasks))
+        service._complete_daily_run.assert_awaited_once()
+
+    asyncio.run(scenario())
 
 
 def test_scheduler_starts_once_and_stops(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,6 +380,7 @@ def test_due_schedule_is_sent_once(monkeypatch: pytest.MonkeyPatch) -> None:
                     "/checkin",
                     datetime(2026, 11, 2, tzinfo=UTC),
                     False,
+                    False,
                 ),
                 None,
             ]
@@ -352,6 +416,7 @@ def test_missed_schedule_is_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
                     "@examplebot",
                     "/checkin",
                     datetime(2026, 11, 2, tzinfo=UTC),
+                    False,
                     True,
                 ),
                 None,
@@ -377,6 +442,7 @@ def test_missed_schedule_is_advanced_and_recorded_as_skipped(
         message_text="/checkin",
         base_minute=12 * 60,
         random_offset_minutes=60,
+        read_response=False,
         next_run_at=scheduled_for,
     )
     session = SimpleNamespace(
@@ -405,7 +471,7 @@ def test_missed_schedule_is_advanced_and_recorded_as_skipped(
         service = ScheduledMessageService(lambda: SessionContext(), SimpleNamespace())
         claim = await service._claim_due(scheduled_for.replace(second=0) + scheduled_messages.timedelta(seconds=91))
 
-        assert claim == (7, 4, 3, "@examplebot", "/checkin", scheduled_for, True)
+        assert claim == (7, 4, 3, "@examplebot", "/checkin", scheduled_for, False, True)
         assert rule.next_run_at == next_run
         assert add_item.await_args.args[4] == "skipped"
         assert finish_job.await_args.args[2] == "skipped"
@@ -525,8 +591,8 @@ def test_multiple_due_accounts_trigger_only_one_summary_check(
         service = ScheduledMessageService(SimpleNamespace(), SimpleNamespace())
         service._claim_due = AsyncMock(
             side_effect=[
-                (7, 4, 3, "@examplebot", "/checkin", scheduled_for, False),
-                (8, 4, 5, "@examplebot", "/checkin", scheduled_for, False),
+                (7, 4, 3, "@examplebot", "/checkin", scheduled_for, False, False),
+                (8, 4, 5, "@examplebot", "/checkin", scheduled_for, False, False),
                 None,
             ]
         )
@@ -583,6 +649,7 @@ def test_setup_failure_is_recorded_in_job_and_daily_summary(
             "@examplebot",
             "/checkin",
             scheduled_for,
+            False,
             RuntimeError("connection failed"),
         )
     )

@@ -4,7 +4,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -14,7 +14,7 @@ from app.bot.interaction_cleanup import (
     reset_message_flow,
     tracked_answer,
 )
-from app.bot.keyboards import cancel_inline, force_reply, main_menu
+from app.bot.keyboards import cancel_inline, force_reply
 from app.bot.message_keyboards import (
     account_picker_panel,
     confirm_panel,
@@ -25,6 +25,7 @@ from app.bot.message_keyboards import (
     message_home_panel,
     minute_panel,
     offset_panel,
+    response_mode_panel,
     rule_detail_panel,
     schedules_panel,
 )
@@ -45,6 +46,7 @@ from app.services.scheduled_messages import (
     create_schedules,
     run_message_job,
     set_rule_template_enabled,
+    set_rule_template_read_response,
     update_rule_template,
     update_schedule,
     validate_bot_target,
@@ -297,11 +299,21 @@ async def receive_manual_text(message: Message, state: FSMContext) -> None:
         )
         return
     await state.update_data(message_text=text)
+    await tracked_answer(
+        message,
+        state,
+        "是否读取目标 Bot 回复并自动完成加减法题？",
+        reply_markup=response_mode_panel("send"),
+    )
+
+
+async def _show_manual_confirmation(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     await tracked_answer(
         message,
         state,
-        f"确认发送？\n账号：{len(data['selected_account_ids'])} 个\n目标：{data['target']}\n内容：{text}",
+        f"确认发送？\n账号：{len(data['selected_account_ids'])} 个\n目标：{data['target']}\n"
+        f"内容：{data['message_text']}\n读取回复：{'开' if data['read_response'] else '关'}",
         reply_markup=confirm_panel("msgsend:confirm"),
     )
 
@@ -324,6 +336,7 @@ async def confirm_manual_send(
             data["message_text"],
             job_type="manual_send",
             admin_telegram_user_id=callback.from_user.id,
+            read_response=bool(data.get("read_response", False)),
         )
     except ValueError as exc:
         if callback.message:
@@ -411,9 +424,36 @@ async def _show_schedule_confirmation(message: Message, state: FSMContext, offse
     await tracked_answer(
         message,
         state,
-        f"确认创建自动发送？\n账号：{len(data['selected_account_ids'])} 个\n目标：{data['target']}\n指令：{data['message_text']}\n时间：{int(data['hour']):02d}:{int(data['minute']):02d} ±{offset} 分钟\n时区：新加坡",
+        "是否读取目标 Bot 回复并自动完成加减法题？",
+        reply_markup=response_mode_panel("schedule"),
+    )
+
+
+async def _confirm_schedule_values(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    await tracked_answer(
+        message,
+        state,
+        f"确认创建自动发送？\n账号：{len(data['selected_account_ids'])} 个\n目标：{data['target']}\n"
+        f"指令：{data['message_text']}\n时间：{int(data['hour']):02d}:{int(data['minute']):02d} "
+        f"±{int(data['random_offset_minutes'])} 分钟\n时区：新加坡\n"
+        f"读取回复：{'开' if data['read_response'] else '关'}",
         reply_markup=confirm_panel("msgsched:confirm"),
     )
+
+
+@router.callback_query(F.data.startswith("msgresponse:"))
+async def response_mode_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    parts = (callback.data or "").split(":")
+    scope, enabled = parts[1], parts[2] == "1"
+    await state.update_data(read_response=enabled)
+    await callback.answer(f"读取回复已{'开启' if enabled else '关闭'}")
+    if not callback.message:
+        return
+    if scope == "send":
+        await _show_manual_confirmation(callback.message, state)
+    else:
+        await _confirm_schedule_values(callback.message, state)
 
 
 @router.callback_query(F.data.startswith("msgoffset:"))
@@ -469,6 +509,7 @@ async def confirm_schedule(
                 int(data["hour"]),
                 int(data["minute"]),
                 int(data["random_offset_minutes"]),
+                read_response=bool(data.get("read_response", False)),
             )
             admin = await session.scalar(
                 select(Admin).where(Admin.telegram_user_id == callback.from_user.id)
@@ -479,7 +520,11 @@ async def confirm_schedule(
                 "scheduled_message_create",
                 "scheduled_message_rule",
                 str(rules[0].rule_id),
-                {"account_ids": data["selected_account_ids"], "count": len(rules)},
+                {
+                    "account_ids": data["selected_account_ids"],
+                    "count": len(rules),
+                    "read_response": bool(data.get("read_response", False)),
+                },
             )
             await session.commit()
     except ValueError as exc:
@@ -509,6 +554,7 @@ def _rule_text(rule: ScheduledMessage) -> str:
         f"自动发送规则 #{rule.rule_id}\n"
         f"账号：#{rule.account_id}\n目标：{rule.target_ref}\n指令：{rule.message_text}\n"
         f"基准：{rule.base_minute // 60:02d}:{rule.base_minute % 60:02d} ±{rule.random_offset_minutes} 分钟\n"
+        f"读取回复：{'开' if rule.read_response else '关'}\n"
         f"状态：{'启用' if rule.enabled else '停用'}\n下次：{next_run:%Y-%m-%d %H:%M}（新加坡）"
     )
 
@@ -528,6 +574,7 @@ def _master_rule_text(
         f"目标：{rule.target_ref}",
         f"指令：{rule.message_text}",
         f"基准：{rule.base_minute // 60:02d}:{rule.base_minute % 60:02d} ±{rule.random_offset_minutes} 分钟",
+        f"读取回复：{'开' if rule.read_response else '关'}",
         f"状态：{'启用' if rule.enabled else '停用'}",
         f"应用账号（{len(accounts)}）：{'、'.join(account_names) or '-'}",
         "账号内修改只影响该账号；再次修改主规则会覆盖全部账号设置。",
@@ -537,17 +584,15 @@ def _master_rule_text(
     return "\n".join(lines)
 
 
-async def _render_master_detail(
-    callback: CallbackQuery,
+async def _master_detail(
     sessionmaker: async_sessionmaker[AsyncSession],
     master_id: int,
     notice: str | None = None,
-) -> None:
+) -> tuple[str, InlineKeyboardMarkup] | None:
     async with sessionmaker() as session:
         master_rule = await session.get(ScheduledMessageRule, master_id)
         if master_rule is None:
-            await callback.answer("主规则不存在", show_alert=True)
-            return
+            return None
         accounts = list(
             (
                 await session.scalars(
@@ -558,11 +603,43 @@ async def _render_master_detail(
                 )
             ).all()
         )
-    await _edit(
-        callback,
+    return (
         _master_rule_text(master_rule, accounts, notice),
         master_rule_detail_panel(master_rule),
     )
+
+
+async def _render_master_detail(
+    callback: CallbackQuery,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    master_id: int,
+    notice: str | None = None,
+) -> None:
+    detail = await _master_detail(sessionmaker, master_id, notice)
+    if detail is None:
+        await callback.answer("主规则不存在", show_alert=True)
+        return
+    await _edit(callback, *detail)
+
+
+async def _answer_updated_rule(
+    message: Message,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    rule: ScheduledMessageRule | ScheduledMessage,
+    scope: str,
+) -> None:
+    if scope == "master":
+        detail = await _master_detail(
+            sessionmaker, rule.id, "主规则已更新并覆盖全部应用账号，将从明天生效。"
+        )
+        if detail is None:
+            await message.answer("主规则不存在")
+            return
+        text, panel = detail
+    else:
+        text = "账号规则已更新，将从明天生效。\n" + _rule_text(rule)
+        panel = rule_detail_panel(rule)
+    await message.answer(text, reply_markup=panel)
 
 
 @router.callback_query(F.data.startswith("msgsched:list:"))
@@ -664,6 +741,20 @@ async def master_rule_action(
                 "master_toggle",
                 master_id,
                 {"enabled": master_rule.enabled},
+            )
+            await session.commit()
+        elif action == "response":
+            await set_rule_template_read_response(
+                master_rule,
+                not master_rule.read_response,
+                session,
+            )
+            await _audit_rule_action(
+                session,
+                callback.from_user.id,
+                "master_response",
+                master_id,
+                {"read_response": master_rule.read_response},
             )
             await session.commit()
         elif action == "delete":
@@ -774,6 +865,18 @@ async def rule_action(
             await session.commit()
             await _edit(callback, _rule_text(rule), rule_detail_panel(rule))
             return
+        if action == "response":
+            rule.read_response = not rule.read_response
+            await _audit_rule_action(
+                session,
+                callback.from_user.id,
+                "response",
+                rule.id,
+                {"read_response": rule.read_response},
+            )
+            await session.commit()
+            await _edit(callback, _rule_text(rule), rule_detail_panel(rule))
+            return
         if action == "delete":
             account_id = rule.account_id
             await _audit_rule_action(session, callback.from_user.id, "delete", rule.id)
@@ -873,12 +976,7 @@ async def receive_schedule_edit(
         )
         await session.commit()
     await finish_message_flow(state, message.bot, message.chat.id, message)
-    text = (
-        "主规则已更新并覆盖全部应用账号，将从明天生效。"
-        if scope == "master"
-        else "账号规则已更新，将从明天生效。"
-    )
-    await message.answer(text, reply_markup=main_menu())
+    await _answer_updated_rule(message, sessionmaker, rule, scope)
 
 
 @router.callback_query(F.data.startswith("msgedittime:"))
@@ -988,12 +1086,7 @@ async def receive_schedule_edit_minute(
         )
         await session.commit()
     await finish_message_flow(state, message.bot, message.chat.id, message)
-    text = (
-        "主规则已更新并覆盖全部应用账号，将从明天生效。"
-        if scope == "master"
-        else "账号规则已更新，将从明天生效。"
-    )
-    await message.answer(text, reply_markup=main_menu())
+    await _answer_updated_rule(message, sessionmaker, rule, scope)
 
 
 @router.callback_query(F.data.startswith("msgeditoffset:"))
@@ -1132,6 +1225,7 @@ async def reuse_message_history(
         selected_account_ids=account_ids,
         target=target,
         message_text=text,
+        read_response=bool(params.get("read_response", False)),
     )
     await callback.answer("已载入历史设置")
     if not callback.message:
@@ -1144,9 +1238,4 @@ async def reuse_message_history(
             reply_markup=hour_panel(),
         )
     else:
-        await tracked_answer(
-            callback.message,
-            state,
-            f"确认再次发送？\n账号：{len(account_ids)} 个\n目标：{target}\n内容：{text}",
-            reply_markup=confirm_panel("msgsend:confirm"),
-        )
+        await _show_manual_confirmation(callback.message, state)

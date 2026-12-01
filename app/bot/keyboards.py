@@ -205,6 +205,10 @@ def account_actions_panel(account_id: int, accounts_page: int = 1) -> InlineKeyb
             ],
             [
                 InlineKeyboardButton(
+                    text="登录设备",
+                    callback_data=f"authdev:list:{account_id}:none:{accounts_page}",
+                ),
+                InlineKeyboardButton(
                     text="删除账号", callback_data=f"acct_delete:ask:{account_id}:{accounts_page}"
                 ),
             ],
@@ -237,6 +241,82 @@ def account_delete_confirm_panel(
                 InlineKeyboardButton(
                     text="取消并返回账号",
                     callback_data=f"acct:{account_id}:{accounts_page}",
+                )
+            ],
+        ]
+    )
+
+
+def authorization_devices_panel(
+    account_id: int,
+    authorizations: list[object],
+    accounts_page: int = 1,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    other_count = 0
+    for index, authorization in enumerate(authorizations, start=1):
+        if bool(getattr(authorization, "current", False)):
+            continue
+        other_count += 1
+        device = str(getattr(authorization, "device_model", "") or "未知设备")
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"终止 #{index} · {device}"[:64],
+                    callback_data=(
+                        f"authdev:ask:{account_id}:"
+                        f"{int(getattr(authorization, 'hash'))}:{accounts_page}"
+                    ),
+                )
+            ]
+        )
+    if other_count:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"终止全部其他设备（{other_count}）",
+                    callback_data=f"authdev:ask:{account_id}:all:{accounts_page}",
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="刷新",
+                callback_data=f"authdev:list:{account_id}:none:{accounts_page}",
+            ),
+            InlineKeyboardButton(
+                text="返回账号",
+                callback_data=f"acct:{account_id}:{accounts_page}",
+            ),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def authorization_terminate_confirm_panel(
+    account_id: int,
+    target: int | str,
+    accounts_page: int,
+    *,
+    final: bool = False,
+) -> InlineKeyboardMarkup:
+    action = "confirm" if final else "verify"
+    label = "确认立即终止" if final else "继续"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=(
+                        f"authdev:{action}:{account_id}:{target}:{accounts_page}"
+                    ),
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="取消并返回设备列表",
+                    callback_data=f"authdev:list:{account_id}:none:{accounts_page}",
                 )
             ],
         ]

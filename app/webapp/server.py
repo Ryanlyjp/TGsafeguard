@@ -617,6 +617,7 @@ def scheduled_message_payload(rule: ScheduledMessage) -> dict[str, Any]:
         "random_offset_minutes": rule.random_offset_minutes,
         "timezone": rule.timezone,
         "enabled": rule.enabled,
+        "read_response": rule.read_response,
         "next_run_at": rule.next_run_at.isoformat(),
         "next_run_singapore": rule.next_run_at.astimezone(SINGAPORE_TZ).isoformat(),
     }
@@ -651,6 +652,7 @@ async def api_message_send(request: web.Request) -> web.Response:
         str(data.get("text") or ""),
         job_type="manual_send",
         admin_telegram_user_id=user.id,
+        read_response=bool(data.get("read_response", False)),
     )
     return web.json_response(
         {
@@ -704,6 +706,7 @@ async def api_scheduled_messages(request: web.Request) -> web.Response:
                 hour,
                 minute,
                 int(data.get("random_offset_minutes", 0)),
+                read_response=bool(data.get("read_response", False)),
             )
             await audit(
                 session,
@@ -711,7 +714,11 @@ async def api_scheduled_messages(request: web.Request) -> web.Response:
                 "scheduled_message_create",
                 "scheduled_message_rule",
                 str(rules[0].rule_id),
-                {"account_ids": account_ids, "count": len(rules)},
+                {
+                    "account_ids": account_ids,
+                    "count": len(rules),
+                    "read_response": bool(data.get("read_response", False)),
+                },
             )
             message = f"已为 {len(rules)} 个账号创建自动发送规则"
         else:
@@ -734,6 +741,7 @@ async def api_scheduled_messages(request: web.Request) -> web.Response:
                     int(data.get("random_offset_minutes", 0)),
                     session,
                 )
+                rule.read_response = bool(data.get("read_response", False))
                 message = "自动发送规则已更新，将从明天生效"
             elif action == "toggle":
                 rule.enabled = bool(data.get("enabled"))

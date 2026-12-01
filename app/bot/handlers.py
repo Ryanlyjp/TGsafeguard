@@ -23,9 +23,10 @@ from aiogram.types import (
 )
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from telethon import functions
+from telethon import functions, types
 from telethon.errors import (
     FloodWaitError,
+    FreshResetAuthorisationForbiddenError,
     PasswordHashInvalidError,
     PhoneCodeEmptyError,
     PhoneCodeExpiredError,
@@ -42,6 +43,8 @@ from app.bot.keyboards import (
     account_actions_panel,
     account_delete_confirm_panel,
     accounts_panel,
+    authorization_devices_panel,
+    authorization_terminate_confirm_panel,
     avatar_panel,
     batch_panel,
     bot_menu_button,
@@ -555,6 +558,61 @@ async def account_detail_text(session: AsyncSession, account_id: int) -> str:
             f"last_error: {account.last_error or '-'}",
         ]
     )
+
+
+def authorization_device_name(authorization: types.Authorization) -> str:
+    device = (authorization.device_model or "").strip() or "未知设备"
+    app = " ".join(
+        part
+        for part in [authorization.app_name, authorization.app_version]
+        if part
+    )
+    return f"{device} · {app}" if app else device
+
+
+def authorization_device_text(
+    authorization: types.Authorization,
+    index: int,
+) -> str:
+    marker = " · 当前项目 Session" if authorization.current else ""
+    platform = " ".join(
+        part
+        for part in [authorization.platform, authorization.system_version]
+        if part
+    )
+    location = " / ".join(
+        part for part in [authorization.region, authorization.country] if part
+    )
+    active_at = authorization.date_active
+    if active_at is not None:
+        if active_at.tzinfo is None:
+            active_at = active_at.replace(tzinfo=timezone.utc)
+        active_text = active_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    else:
+        active_text = "未知"
+    lines = [
+        f"#{index}{marker}",
+        authorization_device_name(authorization),
+    ]
+    if platform:
+        lines.append(f"系统：{platform}")
+    lines.append(f"IP：{authorization.ip or '-'}" + (f" · {location}" if location else ""))
+    lines.append(f"最近活动：{active_text}")
+    return "\n".join(lines)
+
+
+def authorizations_text(
+    account_id: int,
+    authorizations: list[types.Authorization],
+) -> str:
+    heading = f"账号 #{account_id} · 登录设备 · 共 {len(authorizations)} 个"
+    if not authorizations:
+        return f"{heading}\n\nTelegram 未返回登录设备。"
+    details = [
+        authorization_device_text(authorization, index)
+        for index, authorization in enumerate(authorizations, start=1)
+    ]
+    return heading + "\n\n" + "\n\n".join(details)
 
 
 def account_status_label(status: str | None) -> str:
@@ -1904,6 +1962,117 @@ async def account_delete_callback(
         await callback.message.edit_text(message, reply_markup=panel)
     except TelegramBadRequest:
         await callback.message.answer(message, reply_markup=panel)
+
+
+@router.callback_query(F.data.startswith("authdev:"))
+async def authorization_devices_callback(
+    callback: CallbackQuery,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    client_pool: ClientPool,
+) -> None:
+    _, stage, account_id_raw, target_raw, accounts_page_raw = (
+        callback.data or ""
+    ).split(":", 4)
+    account_id = int(account_id_raw)
+    accounts_page = max(int(accounts_page_raw), 1)
+    try:
+        client = await client_pool.get_client(account_id)
+        authorizations = await account_ops.get_authorizations(client)
+        if stage == "list":
+            await answer_panel(
+                callback,
+                authorizations_text(account_id, authorizations),
+                authorization_devices_panel(
+                    account_id,
+                    authorizations,
+                    accounts_page,
+                ),
+            )
+            return
+
+        if target_raw == "all":
+            target: int | str = "all"
+            other_count = sum(not bool(item.current) for item in authorizations)
+            if not other_count:
+                raise ValueError("当前没有其他登录设备")
+            target_text = f"全部其他登录设备（{other_count} 个）"
+        else:
+            target = int(target_raw)
+            authorization = next(
+                (item for item in authorizations if item.hash == target),
+                None,
+            )
+            if authorization is None:
+                raise ValueError("登录设备不存在或已经退出")
+            if authorization.current:
+                raise ValueError("不能终止当前项目 Session")
+            target_text = authorization_device_name(authorization)
+
+        if stage in {"ask", "verify"}:
+            final = stage == "verify"
+            warning = (
+                "终止后该设备会立即退出 Telegram，无法撤销。"
+                if target != "all"
+                else "终止后其他手机、电脑和独立 VPS Session 会立即退出 Telegram，无法撤销。"
+            )
+            heading = "最后确认" if final else "终止登录设备"
+            await answer_panel(
+                callback,
+                f"{heading}\n账号 #{account_id}\n目标：{target_text}\n\n{warning}\n当前项目 Session 会保留。",
+                authorization_terminate_confirm_panel(
+                    account_id,
+                    target,
+                    accounts_page,
+                    final=final,
+                ),
+            )
+            return
+
+        if stage != "confirm":
+            raise ValueError("未知设备操作")
+
+        if target == "all":
+            terminated_count = await account_ops.terminate_other_authorizations(client)
+            action = "bot_telegram_authorizations_terminate_others"
+            success_text = f"已终止 {terminated_count} 个其他登录设备。"
+        else:
+            terminated = await account_ops.terminate_authorization(client, target)
+            terminated_count = 1
+            action = "bot_telegram_authorization_terminate"
+            success_text = f"已终止：{authorization_device_name(terminated)}"
+
+        async with sessionmaker() as session:
+            admin = await session.scalar(
+                select(Admin).where(Admin.telegram_user_id == callback.from_user.id)
+            )
+            await audit(
+                session,
+                admin,
+                action,
+                "account",
+                str(account_id),
+                {"terminated_count": terminated_count},
+            )
+            await session.commit()
+
+        remaining = await account_ops.get_authorizations(client)
+        await answer_panel(
+            callback,
+            success_text + "\n\n" + authorizations_text(account_id, remaining),
+            authorization_devices_panel(account_id, remaining, accounts_page),
+        )
+    except FreshResetAuthorisationForbiddenError:
+        await answer_panel(
+            callback,
+            "Telegram 拒绝终止其他设备：当前项目 Session 登录时间太短。通常需要等待约 24 小时后再试。",
+            authorization_devices_panel(account_id, [], accounts_page),
+        )
+    except Exception as exc:
+        await answer_panel(
+            callback,
+            f"登录设备操作失败：{exc}",
+            authorization_devices_panel(account_id, [], accounts_page),
+        )
 
 
 @router.callback_query(F.data.startswith("acct_action:"))

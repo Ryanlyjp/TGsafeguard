@@ -169,6 +169,7 @@
                 <div><div class="account-picker-heading"><span class="field-label">发送账号</span><div class="account-picker-actions"><button id="selectAllMessageAccounts" class="link-button" type="button">全选</button><button id="clearMessageAccounts" class="link-button" type="button">全不选</button></div></div><div id="messageAccountPicker" class="account-picker"></div></div>
                 <label><span>目标 Bot 用户名</span><input id="messageTarget" placeholder="@example_bot" autocomplete="off" /></label>
                 <label><span>消息或指令</span><textarea id="messageText" rows="4" placeholder="/checkin"></textarea></label>
+                <label class="switch-row"><span><strong>读取回复</strong><small>自动识别加减法题并等待签到成功</small></span><input id="messageReadResponse" type="checkbox" /></label>
                 <button id="sendMessageBtn" class="primary-button" type="button">立即发送</button>
                 <div class="form-divider"><span>发送历史</span></div>
                 <div id="messageHistory" class="list"><div class="empty-state">暂无发送记录</div></div>
@@ -184,6 +185,7 @@
                 <div><div class="account-picker-heading"><span class="field-label">应用账号</span><div class="account-picker-actions"><button id="selectAllScheduleAccounts" class="link-button" type="button">全选</button><button id="clearScheduleAccounts" class="link-button" type="button">全不选</button></div></div><div id="scheduleAccountPicker" class="account-picker"></div></div>
                 <label><span>目标 Bot 用户名</span><input id="scheduleTarget" placeholder="@example_bot" autocomplete="off" /></label>
                 <label><span>消息或指令</span><textarea id="scheduleText" rows="4" placeholder="/checkin"></textarea></label>
+                <label class="switch-row"><span><strong>读取回复</strong><small>自动识别加减法题并等待签到成功</small></span><input id="scheduleReadResponse" type="checkbox" /></label>
                 <div class="split"><label><span>基准时间（新加坡）</span><input id="scheduleTime" type="time" value="12:00" required /></label><label><span>前后随机分钟</span><select id="scheduleOffset"><option value="0">不随机</option><option value="15">±15 分钟</option><option value="30">±30 分钟</option><option value="60" selected>±60 分钟</option><option value="120">±120 分钟</option><option value="custom">自定义</option></select></label></div>
                 <label id="scheduleCustomOffsetLabel" class="hidden"><span>自定义随机分钟（0–720）</span><input id="scheduleCustomOffset" type="number" min="0" max="720" step="1" value="60" /></label>
                 <div class="button-row"><button id="cancelScheduleEditBtn" class="secondary-button hidden" type="button">取消修改</button><button id="saveScheduleBtn" class="primary-button" type="button">批量创建规则</button></div>
@@ -249,6 +251,6 @@
         <button class="tab" type="button" data-view="settings"><span>⚙</span><small>设置</small></button>
       </nav>
     </div>
-    <script src="/mini-app/static/app.js?v=20261102-daily-summary1"></script>
+    <script src="/mini-app/static/app.js?v=20261107-message-response1"></script>
   </body>
 </html>

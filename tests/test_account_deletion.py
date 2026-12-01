@@ -220,6 +220,10 @@ def test_deletion_fence_cancels_only_target_account_tasks_and_connection() -> No
     pool._lock = asyncio.Lock()
     pool._deleting_account_ids = set()
     pool._service_message_locks = {11: asyncio.Lock(), 22: asyncio.Lock()}
+    pool._message_conversation_locks = {
+        (11, "@target_bot"): asyncio.Lock(),
+        (22, "@other_bot"): asyncio.Lock(),
+    }
     pool.clients = {11: target_client, 22: other_client}
     pool.sessionmaker = lambda: FakeSession()
     pool.login_email_protector = SimpleNamespace(cancel_account_tasks=AsyncMock())
@@ -235,6 +239,8 @@ def test_deletion_fence_cancels_only_target_account_tasks_and_connection() -> No
         assert 11 in pool._deleting_account_ids
         assert 11 not in pool.clients and 22 in pool.clients
         assert 11 not in pool._service_message_locks and 22 in pool._service_message_locks
+        assert (11, "@target_bot") not in pool._message_conversation_locks
+        assert (22, "@other_bot") in pool._message_conversation_locks
         target_client.disconnect.assert_awaited_once()
         other_client.disconnect.assert_not_awaited()
         pool.login_email_protector.cancel_account_tasks.assert_awaited_once_with(11, {91})

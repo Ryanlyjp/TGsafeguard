@@ -30,6 +30,7 @@ from app.bot.message_keyboards import (
     message_home_panel,
     minute_panel,
     offset_panel,
+    response_mode_panel,
     schedules_panel,
 )
 from app.config import settings
@@ -42,6 +43,16 @@ def test_main_menu_is_collapsible_and_reopenable() -> None:
     assert payload["is_persistent"] is False
     assert payload["one_time_keyboard"] is False
     assert "remove_keyboard" not in payload
+
+
+def test_response_mode_panel_offers_send_only_and_auto_answer() -> None:
+    panel = response_mode_panel("send")
+    choices = panel.inline_keyboard[0]
+
+    assert [(button.text, button.callback_data) for button in choices] == [
+        ("关（仅发送）", "msgresponse:send:0"),
+        ("开（自动答题）", "msgresponse:send:1"),
+    ]
 
 
 def test_project_never_sends_reply_keyboard_remove() -> None:
@@ -243,7 +254,9 @@ def test_master_rule_list_is_sorted_and_labeled_by_rule() -> None:
 
 
 def test_master_rule_detail_can_change_applied_accounts() -> None:
-    panel = master_rule_detail_panel(SimpleNamespace(id=3, enabled=True))
+    panel = master_rule_detail_panel(
+        SimpleNamespace(id=3, enabled=True, read_response=False)
+    )
     callbacks = {
         button.callback_data
         for row in panel.inline_keyboard
@@ -254,6 +267,15 @@ def test_master_rule_detail_can_change_applied_accounts() -> None:
     assert "msgmaster:target:3" in callbacks
     assert "msgmaster:time:3" in callbacks
     assert "msghistory:master:3" in callbacks
+    assert "msgmaster:response:3" in callbacks
+    assert [button.text for button in panel.inline_keyboard[-2]] == [
+        "修改应用账号",
+        "读取回复：关",
+    ]
+    assert [button.text for button in panel.inline_keyboard[-1]] == [
+        "执行历史",
+        "返回规则列表",
+    ]
 
 
 def test_master_rule_list_handler_renders_master_rules_in_rule_order() -> None:

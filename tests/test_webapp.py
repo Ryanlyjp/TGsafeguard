@@ -20,6 +20,7 @@ from app.services.pagination import require_account_capacity
 from app.webapp.server import (
     account_pagination,
     api_account_action,
+    api_message_send,
     api_scheduled_messages,
     create_webhook_app,
     create_webapp,
@@ -147,6 +148,7 @@ def test_mini_app_bulk_schedule_creation_preserves_selected_accounts(monkeypatch
                 "text": "/checkin",
                 "base_time": "12:05",
                 "random_offset_minutes": 60,
+                "read_response": True,
             }
         ),
     )
@@ -175,6 +177,35 @@ def test_mini_app_bulk_schedule_creation_preserves_selected_accounts(monkeypatch
         5,
         60,
     )
+    assert create_mock.await_args.kwargs == {"read_response": True}
+
+
+def test_mini_app_manual_send_passes_response_switch(monkeypatch) -> None:
+    request = SimpleNamespace(
+        app={"sessionmaker": object(), "client_pool": object()},
+        json=AsyncMock(
+            return_value={
+                "account_ids": [7],
+                "target": "@example_bot",
+                "text": "/checkin",
+                "read_response": True,
+            }
+        ),
+    )
+    run_mock = AsyncMock(
+        return_value=SimpleNamespace(job_id=31, succeeded=1, failed=0)
+    )
+    monkeypatch.setattr(
+        "app.webapp.server.authenticated",
+        AsyncMock(return_value=SimpleNamespace(id=99)),
+    )
+    monkeypatch.setattr("app.webapp.server.run_message_job", run_mock)
+
+    response = asyncio.run(api_message_send(request))
+
+    assert response.status == 200
+    assert run_mock.await_args.kwargs["read_response"] is True
+    assert run_mock.await_args.kwargs["job_type"] == "manual_send"
 
 
 def test_mini_app_account_action_runs_one_click_login_email_rotation(monkeypatch) -> None:
@@ -352,7 +383,7 @@ def test_mini_app_actions_enable_compact_view_specific_layout() -> None:
     styles = Path("app/webapp/static/styles.css").read_text(encoding="utf-8")
 
     assert '<body data-view="dashboard">' in index
-    assert "20261102-daily-summary1" in index
+    assert "20261107-message-response1" in index
     assert "document.body.dataset.view = view" in script
     assert "tg.disableVerticalSwipes?.()" in script
     assert 'height: var(--tg-viewport-stable-height, 100dvh)' in styles
@@ -361,6 +392,9 @@ def test_mini_app_actions_enable_compact_view_specific_layout() -> None:
     assert 'body[data-view="actions"] .action-pane .panel' in styles
     assert "const ACCOUNT_PAGE_SIZE = 10" in script
     assert 'id="accountPagination"' in index
+    assert 'id="messageReadResponse" type="checkbox"' in index
+    assert 'id="scheduleReadResponse" type="checkbox"' in index
+    assert 'read_response: qs("#messageReadResponse").checked' in script
     assert 'id="deleteAccountBtn"' in script
     assert 'data-account-action="rotate_login_email">一键换绑邮箱</button>' in script
     assert script.index('data-account-action="export_session"') < script.index(
